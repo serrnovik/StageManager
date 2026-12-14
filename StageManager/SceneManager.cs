@@ -52,6 +52,7 @@ namespace StageManager
 			WindowsManager.UntrackedFocus += WindowsManager_UntrackedFocus;
 
 			await WindowsManager.Start();
+			WindowSnapshotCache.Restore(PreviewStore.Path, WindowsManager.Windows.Select(w => w.Handle));
 		}
 
 		internal void Stop()
@@ -60,6 +61,7 @@ namespace StageManager
 			WindowsManager.Stop();
 			ShowAllWindows();
 			_desktop.ShowIcons();
+			WindowSnapshotCache.Save(PreviewStore.Path);
 		}
 
 		public void Disable()

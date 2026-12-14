@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -18,18 +21,40 @@ namespace StageManager.Native
 		private const uint PW_CLIENTONLY = 0x1;
 		private const uint PW_RENDERFULLCONTENT = 0x2;
 
-		private static readonly ConcurrentDictionary<IntPtr, ImageSource> _snapshots = new();
+		private sealed record Snapshot(BitmapSource Image, IntPtr Marker);
+		private static readonly ConcurrentDictionary<IntPtr, Snapshot> _snapshots = new();
+
+		// A window property dies with its HWND, even if Windows reuses that handle in the same process.
+		private const string MarkerName = "StageManager.Preview.7F1E81D5-36ED-43A4-B105-3B4F1A572631";
+
+		public static void Save(string path) => PreviewStore.Save(path, _snapshots
+			.Where(pair => pair.Value.Marker != IntPtr.Zero && GetProp(pair.Key, MarkerName) == pair.Value.Marker)
+			.Select(pair => (pair.Key, pair.Value.Marker, pair.Value.Image)));
+
+		public static void Restore(string path, IEnumerable<IntPtr> windows)
+		{
+			var tracked = windows.ToHashSet();
+			PreviewStore.Restore(path, (handle, marker, image) =>
+			{
+				if (tracked.Contains(handle) && marker != IntPtr.Zero && GetProp(handle, MarkerName) == marker)
+					_snapshots[handle] = new Snapshot(image, marker);
+			});
+		}
 
 		public static event Action<IntPtr>? PreviewChanged;
 
 		public static void Refresh(IntPtr handle) => PreviewChanged?.Invoke(handle);
 
-		public static ImageSource? Get(IntPtr handle) => _snapshots.TryGetValue(handle, out var snapshot) ? snapshot : null;
+		public static ImageSource? Get(IntPtr handle) => _snapshots.TryGetValue(handle, out var snapshot) ? snapshot.Image : null;
 
 		public static void Remove(IntPtr handle)
 		{
-			if (_snapshots.TryRemove(handle, out _))
+			if (_snapshots.TryRemove(handle, out var snapshot))
+			{
+				if (snapshot.Marker != IntPtr.Zero && GetProp(handle, MarkerName) == snapshot.Marker)
+					RemoveProp(handle, MarkerName);
 				Refresh(handle);
+			}
 		}
 
 		public static void Capture(IntPtr handle)
@@ -40,7 +65,7 @@ namespace StageManager.Native
 				if (snapshot is null || !HasContent(snapshot))
 					return;
 
-				_snapshots[handle] = snapshot;
+				Remember(handle, snapshot);
 				Refresh(handle);
 			}
 			catch (Exception ex)
@@ -48,6 +73,24 @@ namespace StageManager.Native
 				App.Log(ex);
 			}
 		}
+
+		internal static void Remember(IntPtr handle, BitmapSource snapshot)
+		{
+			var marker = (IntPtr)RandomNumberGenerator.GetInt32(1, int.MaxValue);
+			// Elevated windows can deny SetProp. Keep those previews in memory only.
+			if (!SetProp(handle, MarkerName, marker))
+				marker = IntPtr.Zero;
+			_snapshots[handle] = new Snapshot(snapshot, marker);
+		}
+
+		[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+		private static extern bool SetProp(IntPtr hwnd, string name, IntPtr value);
+
+		[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+		private static extern IntPtr GetProp(IntPtr hwnd, string name);
+
+		[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+		private static extern IntPtr RemoveProp(IntPtr hwnd, string name);
 
 		// PrintWindow can report success while returning a solid surface from a suspended renderer.
 		internal static bool HasContent(BitmapSource snapshot)

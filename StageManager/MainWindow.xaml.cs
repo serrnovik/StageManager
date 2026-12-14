@@ -71,6 +71,7 @@ namespace StageManager
 		private int _panelLayoutRefreshVersion;
 		private int _liveThumbnailResumeVersion;
 		private IntPtr _lastForegroundHandle;
+		private readonly HashSet<IntPtr> _previewedWhileVisible = new();
 		private DateTime _lastSceneIntegrityRefreshUtc = DateTime.MinValue;
 		private readonly List<SceneModel> _overflowScenes = new List<SceneModel>();
 		private readonly VirtualDesktopManager _virtualDesktopManager = new VirtualDesktopManager();
@@ -829,16 +830,6 @@ namespace StageManager
 				return;
 
 			var managerScenes = SceneManager.GetScenes().ToArray();
-			// Seed a fallback while the app can still paint, even if the user minimizes it directly.
-			var foreground = Win32.GetForegroundWindow();
-			if (foreground != _lastForegroundHandle)
-			{
-				_lastForegroundHandle = foreground;
-				if (foreground != IntPtr.Zero && WindowSnapshotCache.Get(foreground) is null
-					&& managerScenes.Any(scene => scene.Windows.Any(w => w.Handle == foreground)))
-					WindowSnapshotCache.Capture(foreground);
-			}
-
 			var managerIds = managerScenes.Select(scene => scene.Id).ToHashSet();
 
 			foreach (var scene in managerScenes)
@@ -854,6 +845,26 @@ namespace StageManager
 				Scenes.Remove(stale);
 
 			SyncVisibilityByUpdatedTimeStamp();
+			SeedVisiblePreview();
+		}
+
+		private void SeedVisiblePreview()
+		{
+			// Give newly restored background windows a chance to paint before a manual minimize.
+			// Limit PrintWindow to one candidate per integrity check.
+			var visible = Scenes.Where(s => !s.IsOverflowGroup).SelectMany(s => s.DisplayWindows)
+				.Where(w => !w.IsMinimized && Win32.IsWindowVisible(w.Handle) && !Win32Helper.IsCloaked(w.Handle))
+				.Select(w => w.Handle).ToHashSet();
+			_previewedWhileVisible.IntersectWith(visible);
+			var foreground = Win32.GetForegroundWindow();
+			var candidate = visible.Contains(foreground) && foreground != _lastForegroundHandle
+				? foreground : visible.FirstOrDefault(h => !_previewedWhileVisible.Contains(h));
+			_lastForegroundHandle = foreground;
+			if (candidate != IntPtr.Zero)
+			{
+				_previewedWhileVisible.Add(candidate);
+				WindowSnapshotCache.Capture(candidate);
+			}
 		}
 
 		private static bool HasSameWindowHandles(SceneModel model, Scene scene)

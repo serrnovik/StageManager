@@ -16,6 +16,7 @@ For the best day-to-day experience, use StageManager together with [PowerToys Fa
 
 - **Stage-style window switching**: Keep one focused window visible while the rest of your current workspace stays available as side previews.
 - **Live window previews**: Switch using DWM thumbnails with app icons, hover zoom, and grouped stack previews when several windows share a slot.
+- **Last known previews**: On normal exit, StageManager saves small previews encrypted for your Windows account in `%LOCALAPPDATA%\StageManager`. The next launch consumes this cache and restores only windows that stayed open. A window that has never been captured shows its app icon until it can render.
 - **App and window grouping**: Group related windows, open a group picker when needed, and select individual windows without bringing the whole group forward.
 - **Virtual desktop awareness**: Show windows from the current Windows virtual desktop and avoid mixing apps from other desktops into the stage.
 - **Tray controls**: Toggle StageManager on/off, hide or show the stage icons, open settings, visit the project page, start with Windows, or exit from the tray menu.

@@ -11,6 +11,8 @@ using Microsoft.Win32;
 
 var tests = new (string Name, Action Test)[]
 {
+	("Encrypted preview survives only for the original window", RestorePreview),
+	("Damaged preview cache is discarded", DamagedCache),
 	("Unchanged overflow cards stay visible", StableOverflowVisibility),
 	("Blank captures are rejected", BlankCapturesAreRejected),
 	("All items are visible when they fit", AllItemsVisibleWhenTheyFit),
@@ -33,6 +35,51 @@ foreach (var test in tests)
 {
 	test.Test();
 	Console.WriteLine($"PASS {test.Name}");
+}
+
+static void RestorePreview()
+{
+	var path = Path.GetTempFileName();
+	var window = new System.Windows.Forms.NativeWindow();
+	window.CreateHandle(new System.Windows.Forms.CreateParams());
+	var handle = window.Handle;
+	try
+	{
+		var frame = System.Windows.Media.Imaging.BitmapSource.Create(2, 1, 96, 96,
+			System.Windows.Media.PixelFormats.Bgr32, null, new[] { 0x112233, 0x445566 }, 8);
+		WindowSnapshotCache.Remember(handle, frame);
+		WindowSnapshotCache.Save(path);
+		var encrypted = File.ReadAllBytes(path);
+		AssertTrue(encrypted.Length > 0, "No preview saved.");
+		WindowSnapshotCache.Restore(path, new[] { handle });
+		AssertTrue(!File.Exists(path), "Preview file should be consumed.");
+		var restored = WindowSnapshotCache.Get(handle) as System.Windows.Media.Imaging.BitmapSource;
+		AssertTrue(restored != null && restored.IsFrozen && !ReferenceEquals(frame, restored), "Expected a restored frame.");
+		var pixels = new int[2];
+		restored!.CopyPixels(pixels, 8, 0);
+		AssertEqual(0x445566, pixels[1] & 0xffffff, "Restored pixels differ.");
+
+		// Simulate HWND reuse by removing the marker while keeping the same numeric handle.
+		WindowSnapshotCache.Remove(handle);
+		File.WriteAllBytes(path, encrypted);
+		WindowSnapshotCache.Restore(path, new[] { handle });
+		AssertTrue(WindowSnapshotCache.Get(handle) == null, "Reused handle inherited a stale preview.");
+	}
+	finally
+	{
+		WindowSnapshotCache.Remove(handle);
+		window.DestroyHandle();
+		File.Delete(path);
+	}
+}
+
+static void DamagedCache()
+{
+	var path = Path.GetTempFileName();
+	File.WriteAllBytes(path, new byte[] { 1, 2, 3 });
+	var accepted = false;
+	PreviewStore.Restore(path, (_, _, _) => accepted = true);
+	AssertTrue(!accepted && !File.Exists(path), "Damaged cache should be discarded.");
 }
 
 static void StableOverflowVisibility()
