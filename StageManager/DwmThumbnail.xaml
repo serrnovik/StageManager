@@ -18,7 +18,12 @@
             <Rectangle
                 Fill="White" />
         </Border>
-        <!-- shown for minimized windows, DWM has nothing to render for them -->
+        <Image
+            x:Name="fallbackIcon"
+            Width="44"
+            Height="44"
+            Source="{Binding Icon}"
+            Visibility="Collapsed" />
         <Image
             x:Name="snapshotImage"
             Stretch="UniformToFill"

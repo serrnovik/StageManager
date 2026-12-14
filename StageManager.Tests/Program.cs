@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using StageManager;
+using StageManager.Model;
 using StageManager.Native;
 using StageManager.Native.PInvoke;
 using StageManager.Native.Window;
@@ -10,6 +11,8 @@ using Microsoft.Win32;
 
 var tests = new (string Name, Action Test)[]
 {
+	("Unchanged overflow cards stay visible", StableOverflowVisibility),
+	("Blank captures are rejected", BlankCapturesAreRejected),
 	("All items are visible when they fit", AllItemsVisibleWhenTheyFit),
 	("Overflow groups are balanced by icon weight", OverflowGroupsAreBalancedByIconWeight),
 	("Several small overflow groups beat one catch-all group", SeveralSmallGroupsBeatOneCatchAllGroup),
@@ -30,6 +33,32 @@ foreach (var test in tests)
 {
 	test.Test();
 	Console.WriteLine($"PASS {test.Name}");
+}
+
+static void StableOverflowVisibility()
+{
+	var kept = new SceneModel { IsVisible = true };
+	var removed = new SceneModel { IsVisible = true };
+	var added = new SceneModel();
+	var scenes = new[] { kept, removed, added };
+	var changes = 0;
+	foreach (var scene in scenes)
+		scene.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(SceneModel.IsVisible)) changes++; };
+
+	SceneModel.ApplyVisibility(scenes, new[] { kept, added });
+	SceneModel.ApplyVisibility(scenes, new[] { kept, added });
+	AssertTrue(kept.IsVisible && added.IsVisible && !removed.IsVisible, "Wrong cards visible.");
+	AssertEqual(2, changes, "Only entering and leaving cards should change visibility.");
+}
+
+static void BlankCapturesAreRejected()
+{
+	static System.Windows.Media.Imaging.BitmapSource Frame(int[] pixels) =>
+		System.Windows.Media.Imaging.BitmapSource.Create(2, 2, 96, 96, System.Windows.Media.PixelFormats.Bgr32, null, pixels, 8);
+
+	AssertTrue(!WindowSnapshotCache.HasContent(Frame(new[] { 0, 0, 0, 0 })), "Black capture accepted.");
+	AssertTrue(!WindowSnapshotCache.HasContent(Frame(new[] { -1, -1, -1, -1 })), "White capture accepted.");
+	AssertTrue(WindowSnapshotCache.HasContent(Frame(new[] { 0, 0, 0, 0xff })), "Valid capture discarded.");
 }
 
 static void AllItemsVisibleWhenTheyFit()

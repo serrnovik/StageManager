@@ -142,6 +142,9 @@ namespace StageManager
 			if (_suspend || !_enabled)
 				return;
 
+			if (type is WindowUpdateType.MinimizeStart or WindowUpdateType.MinimizeEnd or WindowUpdateType.Show)
+				WindowSnapshotCache.Refresh(window.Handle);
+
 			if (type == WindowUpdateType.Foreground)
 				SwitchToSceneByWindow(window).SafeFireAndForget();
 			else if (type == WindowUpdateType.MinimizeEnd)
@@ -170,11 +173,11 @@ namespace StageManager
 
 		private void WindowsManager_WindowDestroyed(IWindow window)
 		{
+			WindowSnapshotCache.Remove(window.Handle);
 			if (!_enabled)
 				return;
 
 			_minimizedByStageManager.Remove(window.Handle);
-			WindowSnapshotCache.Remove(window.Handle);
 			var scene = FindSceneForWindow(window);
 
 			if (scene is not null)

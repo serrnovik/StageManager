@@ -70,6 +70,7 @@ namespace StageManager
 		private bool _renderedOverflowRebalanceScheduled;
 		private int _panelLayoutRefreshVersion;
 		private int _liveThumbnailResumeVersion;
+		private IntPtr _lastForegroundHandle;
 		private DateTime _lastSceneIntegrityRefreshUtc = DateTime.MinValue;
 		private readonly List<SceneModel> _overflowScenes = new List<SceneModel>();
 		private readonly VirtualDesktopManager _virtualDesktopManager = new VirtualDesktopManager();
@@ -446,9 +447,9 @@ namespace StageManager
 
 			return model;
 		}
-		private void SyncVisibilityByUpdatedTimeStamp(int? capacityOverride = null, bool scheduleRenderedRebalance = true)
+		private void SyncVisibilityByUpdatedTimeStamp(bool scheduleRenderedRebalance = true)
 		{
-			var capacity = capacityOverride ?? _visibleSceneCapacity;
+			var capacity = _visibleSceneCapacity;
 			var currentDesktopId = GetCurrentDesktopId();
 			var regularScenes = Scenes.Where(s => !s.IsOverflowGroup).ToArray();
 			foreach (var scene in regularScenes)
@@ -471,9 +472,6 @@ namespace StageManager
 				return;
 			}
 
-			foreach (var scene in currentDesktopScenes)
-				scene.IsVisible = false;
-
 			var layoutPlan = StageLayoutPlanner.Plan(
 				currentDesktopScenes
 					.Select(scene => new StageLayoutItem<SceneModel>(
@@ -485,8 +483,7 @@ namespace StageManager
 				capacity,
 				MAX_OVERFLOW_GROUPS);
 
-			foreach (var scene in layoutPlan.VisibleItems)
-				scene.IsVisible = true;
+			SceneModel.ApplyVisibility(currentDesktopScenes, layoutPlan.VisibleItems);
 
 			SyncOverflowGroups(layoutPlan.OverflowGroups);
 			if (scheduleRenderedRebalance)
@@ -541,7 +538,9 @@ namespace StageManager
 			if (renderedCapacity <= renderedSlotCount || renderedCapacity <= _visibleSceneCapacity)
 				return;
 
-			SyncVisibilityByUpdatedTimeStamp(renderedCapacity, scheduleRenderedRebalance: false);
+			// Keep the measured capacity across integrity checks until panel geometry changes.
+			_visibleSceneCapacity = renderedCapacity;
+			SyncVisibilityByUpdatedTimeStamp(scheduleRenderedRebalance: false);
 		}
 
 		private Guid? GetCurrentDesktopId()
@@ -830,6 +829,16 @@ namespace StageManager
 				return;
 
 			var managerScenes = SceneManager.GetScenes().ToArray();
+			// Seed a fallback while the app can still paint, even if the user minimizes it directly.
+			var foreground = Win32.GetForegroundWindow();
+			if (foreground != _lastForegroundHandle)
+			{
+				_lastForegroundHandle = foreground;
+				if (foreground != IntPtr.Zero && WindowSnapshotCache.Get(foreground) is null
+					&& managerScenes.Any(scene => scene.Windows.Any(w => w.Handle == foreground)))
+					WindowSnapshotCache.Capture(foreground);
+			}
+
 			var managerIds = managerScenes.Select(scene => scene.Id).ToHashSet();
 
 			foreach (var scene in managerScenes)

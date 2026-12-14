@@ -197,6 +197,14 @@ namespace StageManager.Model
 
 		public bool IsOverflowGroup => _isOverflowGroup;
 
+		internal static void ApplyVisibility(IEnumerable<SceneModel> scenes, IEnumerable<SceneModel> visible)
+		{
+			// Collapsing a card even briefly unregisters its DWM thumbnail.
+			var selected = visible.ToHashSet();
+			foreach (var scene in scenes)
+				scene.IsVisible = selected.Contains(scene);
+		}
+
 		public bool IsVisible
 		{
 			get => _isVisible;

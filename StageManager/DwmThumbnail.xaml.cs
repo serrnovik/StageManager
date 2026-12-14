@@ -30,7 +30,6 @@ namespace StageManager
 		private Point? _dpiScaleFactor;
 		private RECT? _lastThumbnailRect;
 		private RECT? _lastSourceRect;
-		private bool? _lastThumbnailVisible;
 		private const byte PreviewOpacity = 222;
 
 		public static readonly DependencyProperty PreviewHandleProperty = DependencyProperty.Register(nameof(PreviewHandle),
@@ -65,36 +64,39 @@ namespace StageManager
 		{
 			base.OnPropertyChanged(e);
 
-			if (nameof(PreviewHandle).Equals(e.Property.Name))
+			if (e.Property == PreviewHandleProperty)
 			{
 				ReleaseCapture();
-				StartCapture();
+				if (IsLoaded)
+					snapshotImage.Source = null;
 				UpdateThumbnailProperties();
 			}
 
-			if (nameof(IsVisible).Equals(e.Property.Name) && !(bool)e.NewValue)
+			if (e.Property == IsVisibleProperty)
 			{
-				ReleaseCapture();
+				if ((bool)e.NewValue)
+					UpdateThumbnailProperties();
+				else
+					ReleaseCapture();
 			}
 		}
 
 		private void DwmThumbnail_Loaded(object sender, RoutedEventArgs e)
 		{
-			WindowSnapshotCache.SnapshotChanged -= WindowSnapshotCache_SnapshotChanged;
-			WindowSnapshotCache.SnapshotChanged += WindowSnapshotCache_SnapshotChanged;
-			StartCapture();
+			WindowSnapshotCache.PreviewChanged -= WindowSnapshotCache_PreviewChanged;
+			WindowSnapshotCache.PreviewChanged += WindowSnapshotCache_PreviewChanged;
 			UpdateThumbnailProperties();
 		}
 
 		private void DwmThumbnail_Unloaded(object sender, RoutedEventArgs e)
 		{
-			WindowSnapshotCache.SnapshotChanged -= WindowSnapshotCache_SnapshotChanged;
+			WindowSnapshotCache.PreviewChanged -= WindowSnapshotCache_PreviewChanged;
 			ReleaseCapture();
 		}
 
-		private void WindowSnapshotCache_SnapshotChanged(IntPtr handle)
+		private void WindowSnapshotCache_PreviewChanged(IntPtr handle)
 		{
-			// the snapshot is taken right before the window gets minimized, so check again once that happened
+			// Recheck after the minimize or restore operation has completed.
 			Dispatcher.BeginInvoke(() =>
 			{
 				if (handle == PreviewHandle)
@@ -104,7 +106,6 @@ namespace StageManager
 
 		private void DwmThumbnail_LayoutUpdated(object? sender, EventArgs e)
 		{
-			StartCapture();
 			UpdateThumbnailProperties();
 		}
 
@@ -146,7 +147,6 @@ namespace StageManager
 			_registeredPreviewHandle = IntPtr.Zero;
 			_lastThumbnailRect = null;
 			_lastSourceRect = null;
-			_lastThumbnailVisible = null;
 		}
 
 		private Window? FindWindow() => _window ??= Window.GetWindow(this);
@@ -158,18 +158,20 @@ namespace StageManager
 
 		private void UpdateThumbnailProperties()
 		{
-			var snapshot = PreviewHandle != IntPtr.Zero && Win32.IsIconic(PreviewHandle) ? WindowSnapshotCache.Get(PreviewHandle) : null;
-			if (!ReferenceEquals(snapshotImage.Source, snapshot))
-				snapshotImage.Source = snapshot;
-
-			if (_dwmThumbnail == IntPtr.Zero)
+			if (!IsLoaded || !IsVisible || PreviewHandle == IntPtr.Zero)
 				return;
 
-			if (snapshot is object)
+			if (Win32.IsIconic(PreviewHandle) || !Win32.IsWindowVisible(PreviewHandle)
+				|| Win32Helper.IsCloaked(PreviewHandle) || HasVisibleOwnedPopup())
 			{
-				UpdateThumbnailVisibility(false);
-				_lastThumbnailRect = null;
-				_lastSourceRect = null;
+				ShowFallback();
+				return;
+			}
+
+			StartCapture();
+			if (_dwmThumbnail == IntPtr.Zero)
+			{
+				ShowFallback();
 				return;
 			}
 
@@ -193,16 +195,13 @@ namespace StageManager
 			var thumbnailRect = CreateDestinationRect(previewBounds, dpi);
 			var sourceRect = CreateSourceRect(thumbnailRect);
 
-			if (HasVisibleOwnedPopup())
+			if (sourceRect is null)
 			{
-				UpdateThumbnailVisibility(false);
-				_lastThumbnailRect = null;
-				_lastSourceRect = null;
+				ShowFallback();
 				return;
 			}
 
 			if (_lastThumbnailRect is RECT last
-				&& _lastThumbnailVisible == true
 				&& last.top == thumbnailRect.top
 				&& last.left == thumbnailRect.left
 				&& last.bottom == thumbnailRect.bottom
@@ -212,9 +211,7 @@ namespace StageManager
 				return;
 			}
 
-			var flags = DWM_TNP.DWM_TNP_VISIBLE | DWM_TNP.DWM_TNP_OPACITY | DWM_TNP.DWM_TNP_RECTDESTINATION | DWM_TNP.DWM_TNP_SOURCECLIENTAREAONLY;
-			if (sourceRect is object)
-				flags |= DWM_TNP.DWM_TNP_RECTSOURCE;
+			var flags = DWM_TNP.DWM_TNP_VISIBLE | DWM_TNP.DWM_TNP_OPACITY | DWM_TNP.DWM_TNP_RECTDESTINATION | DWM_TNP.DWM_TNP_SOURCECLIENTAREAONLY | DWM_TNP.DWM_TNP_RECTSOURCE;
 
 			var props = new DWM_THUMBNAIL_PROPERTIES
 			{
@@ -222,13 +219,19 @@ namespace StageManager
 				dwFlags = (int)flags,
 				opacity = PreviewOpacity,
 				rcDestination = thumbnailRect,
-				rcSource = sourceRect ?? new RECT(),
+				rcSource = sourceRect.Value,
 				fSourceClientAreaOnly = true
 			};
-			NativeMethods.DwmUpdateThumbnailProperties(_dwmThumbnail, ref props);
+			if (NativeMethods.DwmUpdateThumbnailProperties(_dwmThumbnail, ref props) != 0)
+			{
+				ShowFallback();
+				return;
+			}
+
+			snapshotImage.Source = null;
+			fallbackIcon.Visibility = Visibility.Collapsed;
 			_lastThumbnailRect = thumbnailRect;
 			_lastSourceRect = sourceRect;
-			_lastThumbnailVisible = true;
 		}
 
 		private bool HasVisibleOwnedPopup()
@@ -242,19 +245,13 @@ namespace StageManager
 				&& Win32.IsWindowVisible(popup);
 		}
 
-		private void UpdateThumbnailVisibility(bool isVisible)
+		private void ShowFallback()
 		{
-			if (_lastThumbnailVisible == isVisible)
-				return;
-
-			var props = new DWM_THUMBNAIL_PROPERTIES
-			{
-				dwFlags = (int)DWM_TNP.DWM_TNP_VISIBLE,
-				fVisible = isVisible
-			};
-
-			NativeMethods.DwmUpdateThumbnailProperties(_dwmThumbnail, ref props);
-			_lastThumbnailVisible = isVisible;
+			ReleaseCapture();
+			var snapshot = WindowSnapshotCache.Get(PreviewHandle);
+			if (!ReferenceEquals(snapshotImage.Source, snapshot))
+				snapshotImage.Source = snapshot;
+			fallbackIcon.Visibility = snapshot is null ? Visibility.Visible : Visibility.Collapsed;
 		}
 
 		private static RECT CreateDestinationRect(Rect bounds, Point dpi)

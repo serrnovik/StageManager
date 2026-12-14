@@ -292,6 +292,8 @@ namespace StageManager.Native
 			{
 				// cloaking happens on virtual desktop switches, for suspended UWP apps and some shell panels.
 				// The window still exists, so it keeps its scene; desktop filtering decides whether it is shown.
+				if (_windows.ContainsKey(handle))
+					WindowSnapshotCache.Refresh(handle);
 				return;
 			}
 			else if (_windows.ContainsKey(handle))

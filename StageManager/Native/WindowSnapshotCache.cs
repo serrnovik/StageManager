@@ -20,14 +20,16 @@ namespace StageManager.Native
 
 		private static readonly ConcurrentDictionary<IntPtr, ImageSource> _snapshots = new();
 
-		public static event Action<IntPtr>? SnapshotChanged;
+		public static event Action<IntPtr>? PreviewChanged;
+
+		public static void Refresh(IntPtr handle) => PreviewChanged?.Invoke(handle);
 
 		public static ImageSource? Get(IntPtr handle) => _snapshots.TryGetValue(handle, out var snapshot) ? snapshot : null;
 
 		public static void Remove(IntPtr handle)
 		{
 			if (_snapshots.TryRemove(handle, out _))
-				SnapshotChanged?.Invoke(handle);
+				Refresh(handle);
 		}
 
 		public static void Capture(IntPtr handle)
@@ -35,11 +37,11 @@ namespace StageManager.Native
 			try
 			{
 				var snapshot = TryCapture(handle);
-				if (snapshot is null)
+				if (snapshot is null || !HasContent(snapshot))
 					return;
 
 				_snapshots[handle] = snapshot;
-				SnapshotChanged?.Invoke(handle);
+				Refresh(handle);
 			}
 			catch (Exception ex)
 			{
@@ -47,9 +49,22 @@ namespace StageManager.Native
 			}
 		}
 
-		private static ImageSource? TryCapture(IntPtr handle)
+		// PrintWindow can report success while returning a solid surface from a suspended renderer.
+		internal static bool HasContent(BitmapSource snapshot)
 		{
-			if (!IsWindowVisible(handle) || IsIconic(handle) || !GetClientRect(handle, out var rect))
+			var pixels = new int[snapshot.PixelWidth * snapshot.PixelHeight];
+			var source = new FormatConvertedBitmap(snapshot, PixelFormats.Bgr32, null, 0);
+			source.CopyPixels(pixels, snapshot.PixelWidth * 4, 0);
+			foreach (var pixel in pixels)
+				if (((pixel ^ pixels[0]) & 0x00ffffff) != 0)
+					return true;
+
+			return false;
+		}
+
+		private static BitmapSource? TryCapture(IntPtr handle)
+		{
+			if (!IsWindowVisible(handle) || IsIconic(handle) || IsHungAppWindow(handle) || !GetClientRect(handle, out var rect))
 				return null;
 
 			var width = rect.right - rect.left;
@@ -109,6 +124,10 @@ namespace StageManager.Native
 		[DllImport("user32.dll")]
 		[return: MarshalAs(UnmanagedType.Bool)]
 		private static extern bool IsIconic(IntPtr hWnd);
+
+		[DllImport("user32.dll")]
+		[return: MarshalAs(UnmanagedType.Bool)]
+		private static extern bool IsHungAppWindow(IntPtr hWnd);
 
 		[DllImport("user32.dll")]
 		[return: MarshalAs(UnmanagedType.Bool)]
